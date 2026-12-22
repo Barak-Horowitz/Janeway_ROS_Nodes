@@ -1,0 +1,5 @@
+robot_adapter:
+  ros__parameters:
+    # The command argument that names the item, e.g. ?i in the lab domain's
+    # (pick-up ?r - robot ?i - item): the goal is (pick-up <value of i>).
+    item_arg: i
