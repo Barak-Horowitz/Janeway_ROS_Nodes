@@ -1,4 +1,4 @@
-"""Parse a Janeway ``state_plan`` message (README, "Receiving the plan") into
+"""Parse a Janeway ``state_plan`` message (janeway's README, "Receiving the plan") into
 features and per-action events, bounds and effects.
 
 Pure Python, no ROS.  Causal links are never read: the sensor doesn't need them.

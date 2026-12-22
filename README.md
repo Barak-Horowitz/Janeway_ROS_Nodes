@@ -1,0 +1,85 @@
+# Janeway_ROS_Nodes
+
+The ROS 2 side of Janeway: container 2, the Task Executive ROS Translator, of
+[JANEWAY_ENVIRONMENT_STACK](https://github.com/Barak-Horowitz/JANEWAY_ENVIRONMENT_STACK).
+Janeway (container 1) has no ROS; these nodes connect it to the robot and to the sensor,
+on ROS 2 Humble. What each node sends and expects is in the stack's `CONTRACTS.md`, section 2.
+
+## Packages
+
+| Package | Nodes | What they do |
+|---|---|---|
+| `ros_bridge` | `bridge_node` | Janeway's telemetry WebSocket → `/eaas/events`, and each `state_plan` also → the latched `/eaas/plan`. `/eaas/execution_reports` → dispatcher `POST /executions`; `/eaas/state_updates` → monitor `POST /observe-state-update` |
+| `robot_adapter` | `robot_adapter_node` | Translates PDDL actions to robot commands through the format in `lab_skills_msgs`, and confirms them to the dispatcher |
+| `s3e_ros` | `s3e_node`, `belief_view_node` | The sensor: a belief every frame, state updates and uncontrollable ends. The belief view: belief vs truth on `:8090` |
+| | `world_sim_node`, `robot_sim_node` | For the development loop without an environment: a simulated truth and a simulated robot |
+| `lab_skills_msgs` | — | The robot action every environment provides (`/lab_skills/execute`). An environment copies this package unchanged |
+
+`launch/janeway_ros.launch.py` starts the container's four nodes: the bridge, the robot
+adapter, `s3e_node` and `belief_view`.
+
+## Running it
+
+**In the stack** (the normal way): `scripts/up.sh <env>` in JANEWAY_ENVIRONMENT_STACK builds
+and starts this container next to Janeway and the environment.
+
+**The container alone:**
+```bash
+docker build -t janeway-ros .
+docker run --rm -e JANEWAY_HOST=<Janeway's host> -e ROS_DOMAIN_ID=<id> -p 8090:8090 janeway-ros
+```
+Over ROS 2 it reaches only peers on its Docker network with the same `ROS_DOMAIN_ID`; the
+stack's `compose.yml` sets that up.
+
+**On a ROS 2 install, without Docker** (development): build the four packages in a colcon
+workspace, with the Python packages `websockets` (10 or later), `aiohttp` and `numpy`:
+```bash
+mkdir -p <ws>/src && cd <ws>/src
+ln -s <this repo>/{ros_bridge,s3e_ros,robot_adapter,lab_skills_msgs} .
+cd .. && colcon build --symlink-install && source install/setup.bash
+JANEWAY_HOST=localhost ros2 launch <this repo>/launch/janeway_ros.launch.py
+```
+Janeway's container must then publish ports 8000, 8002, 9000 and 9003.
+
+**The simulated loop without an environment:** `ros2 launch ros_bridge bridge.launch.py`
+and `ros2 launch s3e_ros sim.launch.py robot_sim:=true`. `world_sim` plays the world from
+the plan, `robot_sim` confirms the commands. Janeway runs with `AGENT_MODE=forward` and
+`ENABLE_ORACLE=0`.
+
+## Settings
+
+| Environment variable | Default | Effect |
+|---|---|---|
+| `JANEWAY_HOST` | `eaas` | Janeway's host: the bridge uses `ws://<host>:8002/ws`, `http://<host>:9000` and `http://<host>:9003`; `belief_view` uses `http://<host>:8000` |
+| `ROS_DOMAIN_ID` | `0` | Must match the environment's |
+| `FASTRTPS_DEFAULT_PROFILES_FILE` | unset | The stack sets it to its UDP-only Fast DDS profile |
+
+| Config file | For |
+|---|---|
+| `s3e_ros/config/sim.yaml` | `s3e_node` and `belief_view`: the estimator, frame period, noise, log folder, page port. Every parameter is read from it |
+| `robot_adapter/config/robot_adapter.yaml` | `item_arg`: the command argument that names the item |
+
+The image installs both files when it is built: rebuild it after editing them.
+
+**`bridge_node` parameters** (set by `janeway_ros.launch.py`, or `ros_bridge/launch/bridge.launch.py`):
+
+| Parameter | Default | Description |
+|---|---|---|
+| `telemetry_ws_url` | `ws://localhost:8002/ws` | Janeway's telemetry WebSocket |
+| `dispatcher_url` | `http://localhost:9000` | Janeway's dispatcher |
+| `monitor_url` | `http://localhost:9003` | Janeway's causal link monitor |
+| `event_topic` | `/eaas/events` | Outbound telemetry messages |
+| `report_topic` | `/eaas/execution_reports` | Inbound execution reports |
+| `state_update_topic` | `/eaas/state_updates` | Inbound state updates |
+| `plan_topic` | `/eaas/plan` | Latched (transient-local) `state_plan` messages |
+| `reconnect_delay` | `3.0` | Seconds before reconnecting after the WebSocket drops |
+
+## Checks
+
+Inside the running container (`docker compose -f compose.yml exec janeway_ros bash` from the
+stack's top directory):
+```bash
+ros2 action list                       # /lab_skills/execute, from the environment
+ros2 topic echo /sim/truth             # the environment's truth (simulation, once a plan is sent)
+ros2 topic echo --qos-durability transient_local --qos-reliability reliable --once /eaas/plan
+```

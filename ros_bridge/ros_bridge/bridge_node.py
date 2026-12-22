@@ -150,7 +150,7 @@ class EaaSBridgeNode(Node):
         self._event_pub.publish(msg)
 
         if payload.get("type") == "state_plan":
-            # Also latch it on the plan topic for sensors (see README,
+            # Also latch it on the plan topic for sensors (see janeway's README,
             # "Receiving the plan").
             self._plan_pub.publish(msg)
             self.get_logger().info(
