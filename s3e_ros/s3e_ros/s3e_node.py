@@ -1,14 +1,17 @@
 """The sensor node: estimates the world state every frame and reports it to Janeway.
 
-The same node is used with the real S3E (M5, ``estimator: s3e``); only the
-estimator changes.  Every parameter comes from the YAML config
-(``config/sim.yaml``, section ``s3e_node``); there are no defaults in code.
+The ``estimator`` parameter picks where the estimates come from: ``sim`` (noise around
+the true state) or ``s3e`` (S3E on the camera images).  Everything else is the same.
+Every parameter comes from the YAML config (``config/sim.yaml`` or ``config/s3e.yaml``,
+section ``s3e_node``); there are no defaults in code.
 
 Subscribes:
   /eaas/plan     (latched) state_plan: sets the estimator's features and loads
                  the plan's actions for end detection.
   /eaas/events   telemetry: ``execution`` messages track started and ended actions.
-  /sim/truth     the simulated world's true state (SimEstimator's observation).
+  /sim/truth     the simulated world's true state: SimEstimator's observation, and
+                 the reference in the log.
+  <image_topics> the cameras: S3EEstimator's observation (``estimator: s3e`` only).
 Publishes, every frame:
   /s3e/belief              full probability distributions, for logging and later
                            phases: ``{"capture_time", "probability_distribution":
@@ -33,10 +36,14 @@ from datetime import datetime
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
-from s3e_ros.config import optional_map, required
-from s3e_ros.estimator import SimEstimator, same_value
+from s3e_ros.config import load_query_templates, optional_map, required
+from s3e_ros.estimator import same_value
+from s3e_ros.estimators.s3e_estimator import S3EEstimator
+from s3e_ros.estimators.sim_estimator import SimEstimator
+from s3e_ros.images import image_message_to_pil
 from s3e_ros.plan_model import (
     filter_observation,
     keep_in_progress_actions,
@@ -47,6 +54,8 @@ from s3e_ros.plan_model import (
 # Must match the bridge's latched plan publisher (transient-local).
 PLAN_QOS = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                       reliability=ReliabilityPolicy.RELIABLE)
+# Only the newest image matters.
+IMAGE_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
 
 
 class S3ENode(Node):
@@ -70,7 +79,22 @@ class S3ENode(Node):
                 p_miss_overrides=optional_map(self, "p_miss_overrides"),
             )
         elif estimator_name == "s3e":
-            raise NotImplementedError("S3EEstimator is not yet implemented, use simulator.")
+            self._max_image_age = float(required(self, "max_image_age"))
+            image_topics = list(required(self, "image_topics"))
+            # {topic: (arrival time, message)}, in the config's order.
+            self._images: dict = {topic: None for topic in image_topics}
+            model = required(self, "model")
+            self.get_logger().info(f"Loading S3E's model {model}...")
+            self._estimator = S3EEstimator(
+                self._latest_images,
+                model=model,
+                query_templates=load_query_templates(required(self, "query_templates_file")),
+                batch_size=int(required(self, "batch_size")),
+            )
+            for topic in image_topics:
+                self.create_subscription(
+                    Image, topic, lambda msg, topic=topic: self._on_image(topic, msg),
+                    IMAGE_QOS)
         else:
             raise ValueError(f"Unknown estimator {estimator_name!r}")
 
@@ -116,6 +140,26 @@ class S3ENode(Node):
         state = json.loads(msg.data).get("state")
         with self._lock:
             self._true_state = state
+
+    def _on_image(self, topic: str, msg: Image):
+        # The arrival time, not the header's stamp: Gazebo stamps with simulated time.
+        with self._lock:
+            self._images[topic] = (time.time(), msg)
+
+    def _latest_images(self):
+        """``(capture time, images)``, or None until every camera has a recent image."""
+        with self._lock:
+            latest = dict(self._images)
+        now = time.time()
+        missing = [topic for topic, image in latest.items()
+                   if image is None or now - image[0] > self._max_image_age]
+        if missing:
+            self.get_logger().warning(
+                f"No recent image on {', '.join(missing)}; not estimating",
+                throttle_duration_sec=10.0)
+            return None
+        capture_time = min(arrival_time for arrival_time, _ in latest.values())
+        return capture_time, [image_message_to_pil(msg) for _, msg in latest.values()]
 
     def _on_plan(self, msg: String):
         data = json.loads(msg.data).get("data") or {}
@@ -202,7 +246,7 @@ class S3ENode(Node):
             time.sleep(max(0.0, frame_start + self._period - time.time()))
 
     def _run_frame(self):
-        # 1. Estimate (blocks for inference_time).
+        # 1. Estimate (blocks while the model, real or simulated, computes).
         estimate = self._estimator.estimate()
         if estimate is None:
             return

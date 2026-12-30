@@ -1,6 +1,6 @@
 """A live web page showing the sensor's state estimates against the true state.
 
-Open http://localhost:<port> (port from config/sim.yaml, section belief_view).
+Open http://localhost:<port> (port from the config file, section belief_view).
 It shows:
   - the plan: the mission status, the current (running) action, and every
     action with its bounds, effects, and start/end times relative to the plan's
@@ -13,8 +13,8 @@ It shows:
     time), and the state updates sent to the monitor;
   - a table of the current state of every variable: true value, the sensor's
     collapsed value, and the last value sent to the monitor;
-  - replan counters, from Janeway's violations stream: replans caused by sensor
-    error, by a real change in the world, and by anything else.
+  - replan counters, from /eaas/violations: replans caused by sensor error, by a
+    real change in the world, and by anything else.
 
 A replan is counted as **sensor error** when it was triggered by a state update
 whose observed value did not match the truth at any time in the last
@@ -27,17 +27,16 @@ Subscribes:
   /sim/truth           the simulated world's true state.
   /eaas/state_updates  the changed values the sensor sent to the monitor.
   /eaas/events         telemetry: ``execution`` messages give each event's time.
-Reads Janeway's existing GET <janeway_url>/violations stream (SSE).
+  /eaas/violations     Janeway's violations, replans and mission status.
 
-The page polls GET /snapshot (JSON) a few times a second; the HTTP server and
-the violations stream reader run in background threads.
+The page polls GET /snapshot (JSON) a few times a second; the HTTP server runs in
+a background thread.
 """
 
 import bisect
 import json
 import threading
 import time
-import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import rclpy
@@ -58,9 +57,6 @@ PLAN_QOS = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
 # (truth is published at 10 Hz, so this is about a minute).
 TRUTH_HISTORY_LENGTH = 600
 
-# Seconds to wait before reconnecting to Janeway's violations stream.
-STREAM_RECONNECT_DELAY = 3.0
-
 # How many replans to list on the page.
 REPLAN_LIST_LENGTH = 10
 
@@ -75,18 +71,16 @@ def _new_replan_counters() -> dict:
 
 class BeliefViewNode(Node):
     def __init__(self):
-        # Parameters are declared from the YAML config (config/sim.yaml, section
-        # belief_view), not in code:
+        # Parameters are declared from the YAML config (section belief_view), not
+        # in code:
         #   port: HTTP port of the page.
-        #   janeway_url: base URL of Janeway, for its GET /violations stream.
         #   replan_lookback: seconds of truth history checked when deciding
         #     whether a replan was caused by sensor error.
         super().__init__("belief_view", automatically_declare_parameters_from_overrides=True)
         self._port = int(required(self, "port"))
-        self._janeway_url = str(required(self, "janeway_url")).rstrip("/")
         self._replan_lookback = float(required(self, "replan_lookback"))
 
-        # Shared between the ROS callbacks and the two background threads.
+        # Shared between the ROS callbacks and the HTTP server's thread.
         self._lock = threading.Lock()
         self._truth_times: list = []          # publish times, ascending
         self._truth_states: list = []         # true state at each of those times
@@ -97,7 +91,6 @@ class BeliefViewNode(Node):
         self._replan_counters = _new_replan_counters()
         self._recent_replans: list = []       # newest first
         self._plan_loaded_at = None
-        self._stream_status = "connecting"
         self._plan_start_event = None         # the plan's startEvent (t = 0)
         self._actions_by_start_event: dict = {}
         self._event_times: dict = {}          # {event: execution time}, from telemetry
@@ -108,10 +101,10 @@ class BeliefViewNode(Node):
         self.create_subscription(String, "/sim/truth", self._on_truth, 10)
         self.create_subscription(String, "/eaas/state_updates", self._on_state_update, 10)
         self.create_subscription(String, "/eaas/events", self._on_event, 10)
+        self.create_subscription(String, "/eaas/violations", self._on_violation_event, 10)
 
         self._http_server = ThreadingHTTPServer(("0.0.0.0", self._port), self._make_handler())
         threading.Thread(target=self._http_server.serve_forever, daemon=True).start()
-        threading.Thread(target=self._read_violations_stream, daemon=True).start()
         self.get_logger().info(f"Belief view at http://localhost:{self._port}")
 
     # ── ROS inputs ────────────────────────────────────────────────────────
@@ -211,23 +204,8 @@ class BeliefViewNode(Node):
             with self._lock:
                 self._event_times[event] = float(execution_time)
 
-    # ── Janeway violations stream (background thread) ─────────────────────
-
-    def _read_violations_stream(self):
-        url = f"{self._janeway_url}/violations"
-        while rclpy.ok():
-            try:
-                with urllib.request.urlopen(url, timeout=60) as response:
-                    self._stream_status = "connected"
-                    for raw_line in response:
-                        line = raw_line.decode("utf-8", "replace").strip()
-                        if line.startswith("data:"):
-                            self._on_janeway_event(json.loads(line[len("data:"):]))
-            except Exception as exc:  # Janeway down or restarted: retry
-                self._stream_status = f"disconnected ({exc.__class__.__name__}), retrying"
-            time.sleep(STREAM_RECONNECT_DELAY)
-
-    def _on_janeway_event(self, event: dict):
+    def _on_violation_event(self, msg: String):
+        event = json.loads(msg.data)
         status = event.get("status")
         # Mission status, for the plan section.
         mission_status = {
@@ -343,7 +321,6 @@ class BeliefViewNode(Node):
                 "current_state": current_state,
                 "replan_counters": dict(self._replan_counters),
                 "recent_replans": list(self._recent_replans),
-                "stream_status": self._stream_status,
             }
 
     def _make_handler(self):

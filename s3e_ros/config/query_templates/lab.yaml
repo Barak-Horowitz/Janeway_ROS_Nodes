@@ -1,0 +1,10 @@
+# The questions S3E asks about the lab environment (envs/lab/janeway_task/domain.pddl).
+#
+# One yes/no question per PDDL predicate.  {0} is the predicate's first argument ("red
+# block" for red-block), {1} the second one.  A variable whose predicate has no question
+# is never detected.
+
+on-table: "Is the {0} resting on the table, outside the basket?"
+in-basket: "Is the {0} inside the basket?"
+robot-gripping: "Is the robot's gripper holding the {0}?"
+robot-gripper-empty: "Is the robot's gripper empty?"

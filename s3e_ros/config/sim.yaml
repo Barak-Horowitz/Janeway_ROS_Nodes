@@ -6,8 +6,6 @@ belief_view:
   ros__parameters:
     # HTTP port of the state-estimation page: http://localhost:<port>
     port: 8090
-    # Janeway's base URL, for its GET /violations stream (replan counters).
-    janeway_url: http://localhost:8000
     # A replan triggered by a state update counts as sensor error when the
     # observed value didn't match the truth at any time in this many seconds.
     replan_lookback: 2.0

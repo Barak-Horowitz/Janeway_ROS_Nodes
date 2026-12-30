@@ -1,0 +1,37 @@
+# Parameters for the real S3E: the state estimated from the environment's cameras.
+# launch/janeway_ros.launch.py uses this file when S3E_CONFIG=s3e.yaml (scripts/up.sh --s3e).
+# Every parameter is read from here; the nodes have no defaults in code.
+
+belief_view:
+  ros__parameters:
+    # HTTP port of the state-estimation page: http://localhost:<port>
+    port: 8090
+    # A replan triggered by a state update counts as sensor error when the
+    # observed value didn't match the truth at any time in this many seconds.
+    replan_lookback: 2.0
+
+s3e_node:
+  ros__parameters:
+    # "s3e": S3EEstimator (a vision-language model on the camera images).
+    estimator: s3e
+    # Seconds between frame starts.  A frame never starts before the previous
+    # one finished, so a slower model lowers the rate.
+    period: 5.0
+    # The vision-language model: a Hugging Face model id, downloaded on first use.
+    model: Qwen/Qwen3.5-2B
+    # Questions per forward pass.  Lower it if the GPU runs out of memory.
+    batch_size: 8
+    # The questions to ask, one file per environment: a file in this package's
+    # config/query_templates/, or an absolute path.
+    query_templates_file: lab.yaml
+    # The cameras (sensor_msgs/Image, rgb8 or bgr8).  All are shown to the model
+    # together, in this order; no estimate is made until each has sent an image.
+    image_topics:
+      - /lab_camera/image
+      - /camera/camera/color/image_raw
+    # Seconds after which an image is too old to use.  No estimate is made while
+    # any camera's latest image is older than this.
+    max_image_age: 10.0
+    # Folder for the JSONL frame log (s3e_<timestamp>.jsonl). Relative paths are
+    # relative to the folder the launch is run from.
+    log_dir: estimate_logs

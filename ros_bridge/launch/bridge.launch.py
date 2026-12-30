@@ -43,6 +43,16 @@ def generate_launch_description():
             default_value="/eaas/plan",
             description="Latched ROS topic for state_plan messages",
         ),
+        DeclareLaunchArgument(
+            "violations_url",
+            default_value="http://localhost:8000/violations",
+            description="URL of Janeway's violations stream (server-sent events)",
+        ),
+        DeclareLaunchArgument(
+            "violations_topic",
+            default_value="/eaas/violations",
+            description="ROS topic for violations, replans and mission status",
+        ),
         Node(
             package="ros_bridge",
             executable="bridge_node",
@@ -55,6 +65,8 @@ def generate_launch_description():
                 "report_topic": LaunchConfiguration("report_topic"),
                 "state_update_topic": LaunchConfiguration("state_update_topic"),
                 "plan_topic": LaunchConfiguration("plan_topic"),
+                "violations_url": LaunchConfiguration("violations_url"),
+                "violations_topic": LaunchConfiguration("violations_topic"),
             }],
             output="screen",
         ),

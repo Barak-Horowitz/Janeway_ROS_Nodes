@@ -5,6 +5,10 @@ Outbound (container → ROS):
     Connects to the EaaS telemetry WebSocket, receives dispatch/execution
     events, and publishes them on the /eaas/events topic as JSON strings.
 
+    Reads Janeway's GET /violations stream (server-sent events: violations,
+    replans and mission status) and publishes each event on the
+    /eaas/violations topic as a JSON string.
+
 Inbound (ROS → container):
     Subscribes to /eaas/execution_reports.  Each message is expected to be a
     JSON string with the shape:
@@ -40,6 +44,10 @@ PLAN_QOS = QoSProfile(
     reliability=ReliabilityPolicy.RELIABLE,
 )
 
+# Janeway sends a keepalive on the violations stream every 30 s; after this many
+# seconds without anything, the connection is considered dead.
+VIOLATIONS_READ_TIMEOUT = 60.0
+
 
 class EaaSBridgeNode(Node):
     """ROS 2 node that bridges EaaS dispatch events and execution reports."""
@@ -51,24 +59,29 @@ class EaaSBridgeNode(Node):
         self.declare_parameter("telemetry_ws_url", "ws://localhost:8002/ws")
         self.declare_parameter("dispatcher_url", "http://localhost:9000")
         self.declare_parameter("monitor_url", "http://localhost:9003")
+        self.declare_parameter("violations_url", "http://localhost:8000/violations")
         self.declare_parameter("event_topic", "/eaas/events")
         self.declare_parameter("report_topic", "/eaas/execution_reports")
         self.declare_parameter("state_update_topic", "/eaas/state_updates")
         self.declare_parameter("plan_topic", "/eaas/plan")
+        self.declare_parameter("violations_topic", "/eaas/violations")
         self.declare_parameter("reconnect_delay", 3.0)
 
         self._ws_url = self.get_parameter("telemetry_ws_url").value
         self._dispatcher_url = self.get_parameter("dispatcher_url").value
         self._monitor_url = self.get_parameter("monitor_url").value
+        self._violations_url = self.get_parameter("violations_url").value
         event_topic = self.get_parameter("event_topic").value
         report_topic = self.get_parameter("report_topic").value
         state_update_topic = self.get_parameter("state_update_topic").value
         plan_topic = self.get_parameter("plan_topic").value
+        violations_topic = self.get_parameter("violations_topic").value
         self._reconnect_delay = self.get_parameter("reconnect_delay").value
 
         # ── Publishers / subscribers ──────────────────────────────────────
         self._event_pub = self.create_publisher(String, event_topic, 10)
         self._plan_pub = self.create_publisher(String, plan_topic, PLAN_QOS)
+        self._violations_pub = self.create_publisher(String, violations_topic, 10)
         self._report_sub = self.create_subscription(
             String, report_topic, self._on_execution_report, 10,
         )
@@ -88,14 +101,18 @@ class EaaSBridgeNode(Node):
             f"dispatcher: {self._dispatcher_url}, "
             f"monitor: {self._monitor_url}, "
             f"pub: {event_topic}, sub: {report_topic}, "
-            f"state_updates: {state_update_topic}, plan: {plan_topic}"
+            f"state_updates: {state_update_topic}, plan: {plan_topic}, "
+            f"violations: {self._violations_url} -> {violations_topic}"
         )
 
     # ── Asyncio event loop (runs in background thread) ────────────────────
 
     def _run_event_loop(self):
         asyncio.set_event_loop(self._loop)
-        self._loop.run_until_complete(self._ws_listen_forever())
+        self._loop.run_until_complete(self._listen_forever())
+
+    async def _listen_forever(self):
+        await asyncio.gather(self._ws_listen_forever(), self._violations_listen_forever())
 
     async def _ws_listen_forever(self):
         """Connect to the telemetry WebSocket and keep reconnecting."""
@@ -118,6 +135,37 @@ class EaaSBridgeNode(Node):
             except Exception as exc:
                 self.get_logger().error(f"Unexpected WS error: {exc}")
             await asyncio.sleep(self._reconnect_delay)
+
+    # ── Outbound: violations stream → ROS topic ───────────────────────────
+
+    async def _violations_listen_forever(self):
+        """Read Janeway's violations stream and keep reconnecting."""
+        timeout = aiohttp.ClientTimeout(total=None, sock_read=VIOLATIONS_READ_TIMEOUT)
+        while rclpy.ok():
+            try:
+                async with aiohttp.ClientSession(timeout=timeout) as session:
+                    async with session.get(self._violations_url) as resp:
+                        resp.raise_for_status()
+                        self.get_logger().info("Violations stream connected")
+                        async for raw_line in resp.content:
+                            line = raw_line.decode("utf-8", "replace").strip()
+                            if line.startswith("data:"):   # the rest are keepalives
+                                self._publish_violation_event(line[len("data:"):].strip())
+                self.get_logger().warning(
+                    f"Violations stream ended, retrying in {self._reconnect_delay}s")
+            except Exception as exc:   # Janeway down or restarted
+                self.get_logger().warning(
+                    f"Violations stream disconnected ({exc!r}), "
+                    f"retrying in {self._reconnect_delay}s"
+                )
+            await asyncio.sleep(self._reconnect_delay)
+
+    def _publish_violation_event(self, raw_json: str):
+        """Publish one event of the violations stream, as received."""
+        msg = String()
+        msg.data = raw_json
+        self._violations_pub.publish(msg)
+        self.get_logger().info(f"Published violations event: {raw_json}")
 
     # ── Outbound: telemetry WS → ROS topic ────────────────────────────────
 

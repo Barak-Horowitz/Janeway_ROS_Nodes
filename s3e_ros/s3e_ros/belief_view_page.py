@@ -194,7 +194,7 @@ function stateTable(rows) {
 
 const CAUSE_LABEL = {sensor_error: "sensor error", real_change: "real change", other: "other"};
 
-function replanSection(counters, replans, streamStatus) {
+function replanSection(counters, replans) {
   const c = counters || {total: 0, sensor_error: 0, real_change: 0, other: 0};
   const tiles = `<div class="tiles">
     <div class="tile highlight"><div class="n">${c.sensor_error}</div><div class="l">sensor error</div></div>
@@ -202,9 +202,7 @@ function replanSection(counters, replans, streamStatus) {
     <div class="tile"><div class="n">${c.other}</div><div class="l">other trigger</div></div>
     <div class="tile"><div class="n">${c.total}</div><div class="l">total replans</div></div>
   </div>`;
-  const status = streamStatus === "connected" ? "" :
-    `<div class="meta">Janeway violations stream: ${esc(streamStatus)}</div>`;
-  if (!replans.length) return tiles + status + '<div class="absent">no replans since the plan was loaded</div>';
+  if (!replans.length) return tiles + '<div class="absent">no replans since the plan was loaded</div>';
   const rows = replans.map(r => {
     const when = new Date(r.time * 1000).toLocaleTimeString();
     const violations = r.violations.length
@@ -216,7 +214,7 @@ function replanSection(counters, replans, streamStatus) {
       <td class="${r.cause === 'sensor_error' ? 'bad' : ''}">${CAUSE_LABEL[r.cause] || r.cause}</td>
       <td>${violations}</td></tr>`;
   }).join("");
-  return tiles + status + `<table>
+  return tiles + `<table>
     <tr><th>replan</th><th>time</th><th>cause</th><th>trigger</th></tr>${rows}</table>`;
 }
 
@@ -238,7 +236,7 @@ async function refresh() {
     document.getElementById("plan").innerHTML = planSection(snapshot.plan);
     document.getElementById("state-table").innerHTML = stateTable(snapshot.current_state || []);
     document.getElementById("replans").innerHTML = replanSection(
-      snapshot.replan_counters, snapshot.recent_replans || [], snapshot.stream_status);
+      snapshot.replan_counters, snapshot.recent_replans || []);
   } catch (err) {
     document.getElementById("meta").textContent = "Lost connection to belief_view: " + err;
   }

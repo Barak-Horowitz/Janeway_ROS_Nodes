@@ -1,3 +1,5 @@
+from glob import glob
+
 from setuptools import find_packages, setup
 
 package_name = "s3e_ros"
@@ -10,7 +12,9 @@ setup(
         ("share/ament_index/resource_index/packages", ["resource/" + package_name]),
         ("share/" + package_name, ["package.xml"]),
         ("share/" + package_name + "/launch", ["launch/sim.launch.py"]),
-        ("share/" + package_name + "/config", ["config/sim.yaml"]),
+        ("share/" + package_name + "/config", ["config/sim.yaml", "config/s3e.yaml"]),
+        ("share/" + package_name + "/config/query_templates",
+         sorted(glob("config/query_templates/*.yaml"))),
     ],
     install_requires=["setuptools", "numpy"],
     zip_safe=True,
